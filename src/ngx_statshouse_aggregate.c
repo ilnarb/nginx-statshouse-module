@@ -201,7 +201,7 @@ ngx_statshouse_aggregate_process(ngx_statshouse_aggregate_t *aggregate, ngx_msec
     ngx_statshouse_aggregate_stat_t  *astat;
     ngx_queue_t                      *queue;
     ngx_msec_t                        diff;
-    ngx_int_t                         rc, count = 0, flush = 0;
+    ngx_int_t                         rc = NGX_OK, count = 0, flush = 0;
 
     if (ngx_queue_empty(&aggregate->queue)) {
         ngx_log_debug0(NGX_LOG_DEBUG_CORE, aggregate->log, 0,
@@ -276,10 +276,20 @@ ngx_statshouse_aggregate_timer_handler(ngx_event_t *ev)
     ngx_statshouse_aggregate_t  *aggregate;
     ngx_connection_t            *connection = ev->data;
     ngx_msec_t                   now = ngx_current_msec;
+    ngx_int_t                    rc;
 
     aggregate = connection->data;
 
-    ngx_statshouse_aggregate_process(aggregate, now);
+    rc = ngx_statshouse_aggregate_process(aggregate, now);
+    if (rc == NGX_ERROR) {
+        /* retry after a pause: an expired head would be posted
+         * again immediately and block the event loop */
+        if (!ngx_terminate && !ngx_exiting) {
+            ngx_add_timer(&aggregate->timer_event, aggregate->interval);
+        }
+        return;
+    }
+
     ngx_statshouse_aggregate_timer(aggregate, now);
 }
 
