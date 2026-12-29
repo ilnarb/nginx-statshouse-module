@@ -30,6 +30,8 @@ static ngx_statshouse_aggregate_stat_t  *ngx_statshouse_aggregate_lookup(ngx_sta
     uint32_t hash, size_t size, ngx_int_t type);
 static void  *ngx_statshouse_aggregate_alloc(ngx_statshouse_aggregate_t *aggregate, size_t size);
 static void  ngx_statshouse_aggregate_free(ngx_statshouse_aggregate_t *aggregate, void *ptr, size_t size);
+static ngx_int_t  ngx_statshouse_aggregate_fits(ngx_statshouse_aggregate_t *aggregate, size_t size);
+
 
 
 ngx_int_t
@@ -81,7 +83,7 @@ ngx_statshouse_aggregate(ngx_statshouse_aggregate_t *aggregate, ngx_statshouse_s
 
         /* worker is going down, flush accumulated values right now
          * instead of waiting for the exit handler */
-        ngx_statshouse_aggregate_process(aggregate, now, AGGREGATE_PROCESS_FLUSH_ALL);
+        ngx_statshouse_aggregate_process(aggregate, now, AGGREGATE_PROCESS_FLUSH_ALL, 0);
 
         return NGX_DECLINED;
     }
@@ -145,7 +147,8 @@ ngx_statshouse_aggregate(ngx_statshouse_aggregate_t *aggregate, ngx_statshouse_s
             "statshouse aggregate, error allocate %uz size", size);
 
         /* may return an error while freeing up space */
-        ngx_statshouse_aggregate_process(aggregate, now, AGGREGATE_PROCESS_EVICT_ON_ERROR);
+        ngx_statshouse_aggregate_process(aggregate, now,
+            AGGREGATE_PROCESS_EVICT_ON_ERROR, size);
 
         astat = ngx_statshouse_aggregate_alloc(aggregate, size);
         if (astat == NULL) {
@@ -194,7 +197,7 @@ ngx_statshouse_aggregate(ngx_statshouse_aggregate_t *aggregate, ngx_statshouse_s
 
 
 ngx_int_t
-ngx_statshouse_aggregate_process(ngx_statshouse_aggregate_t *aggregate, ngx_msec_t now, int reason)
+ngx_statshouse_aggregate_process(ngx_statshouse_aggregate_t *aggregate, ngx_msec_t now, int reason, size_t need)
 {
     ngx_statshouse_aggregate_stat_t  *astat;
     ngx_queue_t                      *queue;
@@ -250,6 +253,14 @@ ngx_statshouse_aggregate_process(ngx_statshouse_aggregate_t *aggregate, ngx_msec
 
         ngx_statshouse_aggregate_free(aggregate, astat, astat->size);
 
+        if (rc == NGX_ERROR && reason == AGGREGATE_PROCESS_EVICT_ON_ERROR
+            && ngx_statshouse_aggregate_fits(aggregate, need))
+        {
+            /* enough space for the pending allocation,
+             * stop evicting to minimize data loss */
+            break;
+        }
+
     } while (!ngx_queue_empty(&aggregate->queue));
 
     ngx_log_debug1(NGX_LOG_DEBUG_CORE, aggregate->log, 0,
@@ -287,7 +298,7 @@ ngx_statshouse_aggregate_timer_handler(ngx_event_t *ev)
         ? AGGREGATE_PROCESS_FLUSH_ALL
         : AGGREGATE_PROCESS_RETRY_ON_ERROR;
 
-    rc = ngx_statshouse_aggregate_process(aggregate, now, reason);
+    rc = ngx_statshouse_aggregate_process(aggregate, now, reason, 0);
     if (rc == NGX_ERROR) {
         /* retry after a pause: an expired head would be posted
          * again immediately and block the event loop */
@@ -426,8 +437,31 @@ ngx_statshouse_aggregate_lookup(ngx_statshouse_aggregate_t *aggregate, uint32_t 
     return NULL;
 }
 
-// Invariant: memory must be freed strictly in the order of allocation (FIFO).
-// A queue is used for this.
+// Allocator's invariant:
+// * memory must be freed strictly in the order of allocation (FIFO).
+// * a queue is used for this.
+// Mirrors ngx_statshouse_aggregate_alloc: an allocation fits into a single
+// contiguous region only, either the tail or the freed head after wrapping.
+static ngx_int_t
+ngx_statshouse_aggregate_fits(ngx_statshouse_aggregate_t *aggregate, size_t size)
+{
+    if (aggregate->alloc.pos >= aggregate->alloc.last) {
+        if ((size_t) (aggregate->alloc.end - aggregate->alloc.pos) > size) {
+            return 1;
+        }
+
+        if ((size_t) (aggregate->alloc.last - aggregate->alloc.start) > size) {
+            return 1;
+        }
+    } else {
+        if ((size_t) (aggregate->alloc.last - aggregate->alloc.pos) > size) {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
 static void *
 ngx_statshouse_aggregate_alloc(ngx_statshouse_aggregate_t *aggregate, size_t size)
 {
