@@ -676,7 +676,7 @@ ngx_statshouse_exit_handler(ngx_statshouse_server_t *server)
 
     if (server->aggregate) {
         now = ngx_current_msec;
-        ngx_statshouse_aggregate_process(server->aggregate, now, AGGREGATE_PROCESS_REASON_EXITING);
+        ngx_statshouse_aggregate_process(server->aggregate, now, AGGREGATE_PROCESS_FLUSH_ALL);
     }
 
     ngx_statshouse_flush(server);

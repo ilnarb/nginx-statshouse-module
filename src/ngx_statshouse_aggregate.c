@@ -66,7 +66,7 @@ ngx_int_t
 ngx_statshouse_aggregate(ngx_statshouse_aggregate_t *aggregate, ngx_statshouse_stat_t *stat, ngx_msec_t now)
 {
     ngx_statshouse_aggregate_stat_t  *astat;
-    ngx_int_t                         i, rc;
+    ngx_int_t                         i;
     uint32_t                          hash;
     size_t                            size;
     u_char                           *p;
@@ -79,10 +79,9 @@ ngx_statshouse_aggregate(ngx_statshouse_aggregate_t *aggregate, ngx_statshouse_s
         ngx_log_debug0(NGX_LOG_DEBUG_CORE, aggregate->log, 0,
             "statshouse decline aggregate, worker exiting");
 
-        /* timers are cancelable and already removed by nginx on shutdown,
-         * flush accumulated values right now instead of waiting
-         * for the exit handler */
-        ngx_statshouse_aggregate_process(aggregate, now, AGGREGATE_PROCESS_REASON_EXITING);
+        /* worker is going down, flush accumulated values right now
+         * instead of waiting for the exit handler */
+        ngx_statshouse_aggregate_process(aggregate, now, AGGREGATE_PROCESS_FLUSH_ALL);
 
         return NGX_DECLINED;
     }
@@ -145,11 +144,9 @@ ngx_statshouse_aggregate(ngx_statshouse_aggregate_t *aggregate, ngx_statshouse_s
         ngx_log_debug1(NGX_LOG_DEBUG_CORE, aggregate->log, 0,
             "statshouse aggregate, error allocate %uz size", size);
 
-        rc = ngx_statshouse_aggregate_process(aggregate, now, AGGREGATE_PROCESS_REASON_RELEASING);
-        if (rc != NGX_OK) {
-            return rc;
-        }
-        
+        /* may return an error while freeing up space */
+        ngx_statshouse_aggregate_process(aggregate, now, AGGREGATE_PROCESS_EVICT_ON_ERROR);
+
         astat = ngx_statshouse_aggregate_alloc(aggregate, size);
         if (astat == NULL) {
             ngx_log_debug1(NGX_LOG_DEBUG_CORE, aggregate->log, 0,
@@ -211,7 +208,7 @@ ngx_statshouse_aggregate_process(ngx_statshouse_aggregate_t *aggregate, ngx_msec
         return NGX_DECLINED;
     }
 
-    if (ngx_terminate || ngx_exiting || reason == AGGREGATE_PROCESS_REASON_EXITING) {
+    if (reason == AGGREGATE_PROCESS_FLUSH_ALL) {
         ngx_log_debug0(NGX_LOG_DEBUG_CORE, aggregate->log, 0,
             "statshouse aggregate, flush all queue");
 
@@ -232,15 +229,15 @@ ngx_statshouse_aggregate_process(ngx_statshouse_aggregate_t *aggregate, ngx_msec
             ++count;
 
         } else if (rc == NGX_ERROR) {
-            if (reason == AGGREGATE_PROCESS_REASON_PERIODIC) {
+            if (reason == AGGREGATE_PROCESS_RETRY_ON_ERROR) {
                 /* send failed, keep the value in queue
-                * for retry by timer or exit handler */
+                 * for retry by timer or exit handler */
                 ngx_log_error(NGX_LOG_WARN, aggregate->log, 0,
                     "statshouse aggregate, error flush stat, keep in queue");
 
                 break;
             }
-            /* undeliverable stat (too big or no buf), drop it */
+            /* EVICT_ON_ERROR/FLUSH_ALL: evict to free arena space / no retry possible */
         }
 
         /* NGX_DECLINED: undeliverable stat (too big or no buf), drop it */
@@ -280,11 +277,17 @@ ngx_statshouse_aggregate_timer_handler(ngx_event_t *ev)
     ngx_statshouse_aggregate_t  *aggregate;
     ngx_connection_t            *connection = ev->data;
     ngx_msec_t                   now = ngx_current_msec;
-    ngx_int_t                    rc;
+    ngx_int_t                    rc, reason;
 
     aggregate = connection->data;
 
-    rc = ngx_statshouse_aggregate_process(aggregate, now, AGGREGATE_PROCESS_REASON_PERIODIC);
+    /* the timer is non-cancelable and keeps firing during graceful
+     * shutdown, flush the whole queue instead of waiting for expiry */
+    reason = (ngx_terminate || ngx_exiting)
+        ? AGGREGATE_PROCESS_FLUSH_ALL
+        : AGGREGATE_PROCESS_RETRY_ON_ERROR;
+
+    rc = ngx_statshouse_aggregate_process(aggregate, now, reason);
     if (rc == NGX_ERROR) {
         /* retry after a pause: an expired head would be posted
          * again immediately and block the event loop */
