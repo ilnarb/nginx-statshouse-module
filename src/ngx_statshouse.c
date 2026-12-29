@@ -218,7 +218,7 @@ ngx_statshouse_timer(ngx_statshouse_server_t *server)
 ngx_int_t
 ngx_statshouse_flush(ngx_statshouse_server_t *server)
 {
-    ngx_int_t  retry, retries_max = 1;
+    ngx_int_t  retry, retries_max = 2;
     ngx_int_t  rc;
     ssize_t    n;
 
@@ -228,7 +228,6 @@ ngx_statshouse_flush(ngx_statshouse_server_t *server)
 
     for (retry = 0; retry < retries_max; retry++) {
         rc = ngx_statshouse_connect(server);
-
         if (rc != NGX_OK) {
             return rc;
         }
@@ -274,7 +273,7 @@ ngx_statshouse_send_to_buffer(ngx_statshouse_server_t *server, ngx_statshouse_st
 
     if (ngx_statshouse_server_buffer_left(server) < size) {
         rc = ngx_statshouse_flush(server);
-        if (rc != NGX_OK) {
+        if (rc == NGX_ERROR) {
             return rc;
         }
 
@@ -677,7 +676,7 @@ ngx_statshouse_exit_handler(ngx_statshouse_server_t *server)
 
     if (server->aggregate) {
         now = ngx_current_msec;
-        ngx_statshouse_aggregate_process(server->aggregate, now);
+        ngx_statshouse_aggregate_process(server->aggregate, now, AGGREGATE_PROCESS_REASON_EXITING);
     }
 
     ngx_statshouse_flush(server);

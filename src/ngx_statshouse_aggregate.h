@@ -40,6 +40,11 @@ typedef struct {
 
 ngx_int_t  ngx_statshouse_aggregate_init(ngx_statshouse_aggregate_t *aggregate, ngx_pool_t *pool);
 ngx_int_t  ngx_statshouse_aggregate(ngx_statshouse_aggregate_t *aggregate, ngx_statshouse_stat_t *stat, ngx_msec_t now);
-ngx_int_t  ngx_statshouse_aggregate_process(ngx_statshouse_aggregate_t *aggregate, ngx_msec_t now);
+
+#define AGGREGATE_PROCESS_REASON_PERIODIC  0
+#define AGGREGATE_PROCESS_REASON_RELEASING 1
+#define AGGREGATE_PROCESS_REASON_EXITING   2
+
+ngx_int_t  ngx_statshouse_aggregate_process(ngx_statshouse_aggregate_t *aggregate, ngx_msec_t now, int reason);
 
 #endif
