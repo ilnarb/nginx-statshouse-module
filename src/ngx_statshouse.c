@@ -34,6 +34,12 @@ ngx_statshouse_server_init(ngx_statshouse_server_t *server, ngx_pool_t *pool)
         return NGX_ERROR;
     }
 
+    if (!server->buffer_stale) {
+        /* drop the buffer in favor of fresh stats after it stays
+         * undeliverable for this long */
+        server->buffer_stale = server->flush ? 2 * server->flush : 2 * 1000;
+    }
+
     server->splits = ngx_pcalloc(pool, sizeof(ngx_statshouse_stat_t) * server->splits_max);
     if (server->splits == NULL) {
         return NGX_ERROR;
@@ -218,7 +224,7 @@ ngx_statshouse_timer(ngx_statshouse_server_t *server)
 ngx_int_t
 ngx_statshouse_flush(ngx_statshouse_server_t *server)
 {
-    ngx_int_t  retry, retries_max = 1;
+    ngx_int_t  retry, retries_max = 2;
     ngx_int_t  rc;
     ssize_t    n;
 
@@ -228,25 +234,42 @@ ngx_statshouse_flush(ngx_statshouse_server_t *server)
 
     for (retry = 0; retry < retries_max; retry++) {
         rc = ngx_statshouse_connect(server);
-
         if (rc != NGX_OK) {
             return rc;
         }
 
         n = ngx_send(server->connection, server->buffer->pos, ngx_buf_size(server->buffer));
-        if (n == -1) {
+        if (n == NGX_ERROR) {
             ngx_statshouse_disconnect(server);
             continue;
+        }
+        if (n == NGX_AGAIN) {
+            return NGX_ERROR;
         }
 
         ngx_log_debug2(NGX_LOG_DEBUG_CORE, server->log, 0,
             "statshouse send %z bytes: %V", n, &server->addr.addrs->name);
 
         server->buffer->last = server->buffer->pos;
+        server->buffer_time = 0;
         return NGX_OK;
     }
 
     return NGX_ERROR;
+}
+
+
+ngx_int_t
+ngx_statshouse_drop(ngx_statshouse_server_t *server)
+{
+    if (ngx_buf_size(server->buffer) == 0) {
+        return NGX_DECLINED;
+    }
+
+    server->buffer->last = server->buffer->pos;
+    server->buffer_time = 0;
+
+    return NGX_OK;
 }
 
 
@@ -274,8 +297,22 @@ ngx_statshouse_send_to_buffer(ngx_statshouse_server_t *server, ngx_statshouse_st
 
     if (ngx_statshouse_server_buffer_left(server) < size) {
         rc = ngx_statshouse_flush(server);
-        if (rc != NGX_OK) {
-            return rc;
+        if (rc == NGX_ERROR) {
+            if (server->buffer_time
+                && ngx_current_msec - server->buffer_time > server->buffer_stale)
+            {
+                /* long outage: prefer fresh stats over stale buffered data */
+                ngx_log_error(NGX_LOG_WARN, server->log, 0,
+                    "statshouse drop stale buffer, undeliverable for %M ms",
+                    ngx_current_msec - server->buffer_time);
+
+                ngx_statshouse_drop(server);
+
+            } else {
+                /* short outage: keep the buffer,
+                 * let the caller retry later */
+                return rc;
+            }
         }
 
         if (ngx_statshouse_server_buffer_left(server) < size) {
@@ -284,6 +321,10 @@ ngx_statshouse_send_to_buffer(ngx_statshouse_server_t *server, ngx_statshouse_st
 
             return NGX_DECLINED;
         }
+    }
+
+    if (ngx_buf_size(server->buffer) == 0) {
+        server->buffer_time = ngx_current_msec;
     }
 
     ngx_statshouse_tl_metrics(server->buffer, stat, 1);
@@ -677,7 +718,7 @@ ngx_statshouse_exit_handler(ngx_statshouse_server_t *server)
 
     if (server->aggregate) {
         now = ngx_current_msec;
-        ngx_statshouse_aggregate_process(server->aggregate, now);
+        ngx_statshouse_aggregate_process(server->aggregate, now, NGX_STATSHOUSE_AGGREGATE_PROCESS_FLUSH_ALL, 0);
     }
 
     ngx_statshouse_flush(server);

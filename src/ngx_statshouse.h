@@ -73,6 +73,8 @@ typedef struct {
 
     ngx_buf_t                           *buffer;
     ssize_t                              buffer_size;
+    ngx_msec_t                           buffer_time;
+    ngx_msec_t                           buffer_stale;
 
     ngx_flag_t                           flush_after_request;
 
@@ -95,6 +97,7 @@ ngx_int_t  ngx_statshouse_server_init(ngx_statshouse_server_t *server, ngx_pool_
 
 ngx_int_t  ngx_statshouse_send(ngx_statshouse_server_t *server, ngx_statshouse_stat_t *stat);
 ngx_int_t  ngx_statshouse_flush(ngx_statshouse_server_t *server);
+ngx_int_t  ngx_statshouse_drop(ngx_statshouse_server_t *server);
 ngx_int_t  ngx_statshouse_flush_after_request(ngx_statshouse_server_t *server);
 
 ngx_int_t  ngx_statshouse_stat_compile(ngx_statshouse_conf_t *conf, ngx_statshouse_stat_t *stats, ngx_int_t max,

@@ -13,6 +13,12 @@
 #include <ngx_statshouse_stat.h>
 
 
+/* Delivery handler: the aggregate module is decoupled from the transport
+ * and calls only this callback.
+ *   stat != NULL  -- append the stat to the send buffer,
+ *                    NGX_OK: accepted, NGX_DECLINED: undeliverable (drop),
+ *                    NGX_ERROR: send failed (policy decides retry/evict);
+ *   stat == NULL  -- flush the send buffer to the socket. */
 typedef ngx_int_t (*ngx_statshouse_aggregate_pt)(ngx_statshouse_stat_t *stat, void *ctx);
 
 
@@ -40,6 +46,13 @@ typedef struct {
 
 ngx_int_t  ngx_statshouse_aggregate_init(ngx_statshouse_aggregate_t *aggregate, ngx_pool_t *pool);
 ngx_int_t  ngx_statshouse_aggregate(ngx_statshouse_aggregate_t *aggregate, ngx_statshouse_stat_t *stat, ngx_msec_t now);
-ngx_int_t  ngx_statshouse_aggregate_process(ngx_statshouse_aggregate_t *aggregate, ngx_msec_t now);
+
+/* policy on send failure, decided by the caller */
+#define NGX_STATSHOUSE_AGGREGATE_PROCESS_RETRY_ON_ERROR  0  /* keep in queue, retry by timer */
+#define NGX_STATSHOUSE_AGGREGATE_PROCESS_EVICT_ON_ERROR  1  /* evict to free arena space */
+#define NGX_STATSHOUSE_AGGREGATE_PROCESS_FLUSH_ALL       2  /* flush whole queue, no retry */
+
+ngx_int_t  ngx_statshouse_aggregate_process(ngx_statshouse_aggregate_t *aggregate,
+    ngx_msec_t now, ngx_int_t policy, size_t need);
 
 #endif
