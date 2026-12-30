@@ -13,6 +13,12 @@
 #include <ngx_statshouse_stat.h>
 
 
+/* Delivery handler: the aggregate module is decoupled from the transport
+ * and calls only this callback.
+ *   stat != NULL  -- append the stat to the send buffer,
+ *                    NGX_OK: accepted, NGX_DECLINED: undeliverable (drop),
+ *                    NGX_ERROR: send failed (policy decides retry/evict);
+ *   stat == NULL  -- flush the send buffer to the socket. */
 typedef ngx_int_t (*ngx_statshouse_aggregate_pt)(ngx_statshouse_stat_t *stat, void *ctx);
 
 
