@@ -37,7 +37,7 @@ ngx_statshouse_server_init(ngx_statshouse_server_t *server, ngx_pool_t *pool)
     if (!server->buffer_stale) {
         /* drop the buffer in favor of fresh stats after it stays
          * undeliverable for this long */
-        server->buffer_stale = server->flush ? 5 * server->flush : 5 * 1000;
+        server->buffer_stale = server->flush ? 2 * server->flush : 2 * 1000;
     }
 
     server->splits = ngx_pcalloc(pool, sizeof(ngx_statshouse_stat_t) * server->splits_max);
