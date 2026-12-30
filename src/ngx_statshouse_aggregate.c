@@ -83,7 +83,7 @@ ngx_statshouse_aggregate(ngx_statshouse_aggregate_t *aggregate, ngx_statshouse_s
 
         /* worker is going down, flush accumulated values right now
          * instead of waiting for the exit handler */
-        ngx_statshouse_aggregate_process(aggregate, now, AGGREGATE_PROCESS_FLUSH_ALL, 0);
+        ngx_statshouse_aggregate_process(aggregate, now, NGX_STATSHOUSE_AGGREGATE_PROCESS_FLUSH_ALL, 0);
 
         return NGX_DECLINED;
     }
@@ -145,10 +145,10 @@ ngx_statshouse_aggregate(ngx_statshouse_aggregate_t *aggregate, ngx_statshouse_s
     if (astat == NULL) {
         ngx_log_debug1(NGX_LOG_DEBUG_CORE, aggregate->log, 0,
             "statshouse aggregate, error allocate %uz size", size);
-
+        
         /* may return an error while freeing up space */
         ngx_statshouse_aggregate_process(aggregate, now,
-            AGGREGATE_PROCESS_EVICT_ON_ERROR, size);
+            NGX_STATSHOUSE_AGGREGATE_PROCESS_EVICT_ON_ERROR, size);
 
         astat = ngx_statshouse_aggregate_alloc(aggregate, size);
         if (astat == NULL) {
@@ -197,12 +197,13 @@ ngx_statshouse_aggregate(ngx_statshouse_aggregate_t *aggregate, ngx_statshouse_s
 
 
 ngx_int_t
-ngx_statshouse_aggregate_process(ngx_statshouse_aggregate_t *aggregate, ngx_msec_t now, int reason, size_t need)
+ngx_statshouse_aggregate_process(ngx_statshouse_aggregate_t *aggregate, ngx_msec_t now, ngx_int_t policy, size_t need)
 {
     ngx_statshouse_aggregate_stat_t  *astat;
     ngx_queue_t                      *queue;
     ngx_msec_t                        diff;
-    ngx_int_t                         rc = NGX_OK, count = 0, flush = 0;
+    ngx_int_t                         rc = NGX_OK;
+    ngx_int_t                         count = 0, flush = 0, removed = 0;
 
     if (ngx_queue_empty(&aggregate->queue)) {
         ngx_log_debug0(NGX_LOG_DEBUG_CORE, aggregate->log, 0,
@@ -211,7 +212,7 @@ ngx_statshouse_aggregate_process(ngx_statshouse_aggregate_t *aggregate, ngx_msec
         return NGX_DECLINED;
     }
 
-    if (reason == AGGREGATE_PROCESS_FLUSH_ALL) {
+    if (policy == NGX_STATSHOUSE_AGGREGATE_PROCESS_FLUSH_ALL) {
         ngx_log_debug0(NGX_LOG_DEBUG_CORE, aggregate->log, 0,
             "statshouse aggregate, flush all queue");
 
@@ -232,7 +233,7 @@ ngx_statshouse_aggregate_process(ngx_statshouse_aggregate_t *aggregate, ngx_msec
             ++count;
 
         } else if (rc == NGX_ERROR) {
-            if (reason == AGGREGATE_PROCESS_RETRY_ON_ERROR) {
+            if (policy == NGX_STATSHOUSE_AGGREGATE_PROCESS_RETRY_ON_ERROR) {
                 /* send failed, keep the value in queue
                  * for retry by timer or exit handler */
                 ngx_log_error(NGX_LOG_WARN, aggregate->log, 0,
@@ -240,10 +241,19 @@ ngx_statshouse_aggregate_process(ngx_statshouse_aggregate_t *aggregate, ngx_msec
 
                 break;
             }
+            if (policy == NGX_STATSHOUSE_AGGREGATE_PROCESS_EVICT_ON_ERROR
+                && ngx_statshouse_aggregate_fits(aggregate, need))
+            {
+                /* enough space for the pending allocation,
+                * stop evicting to minimize data loss */
+                break;
+            }
             /* EVICT_ON_ERROR/FLUSH_ALL: evict to free arena space / no retry possible */
         }
 
         /* NGX_DECLINED: undeliverable stat (too big or no buf), drop it */
+
+        ++removed;
 
         ngx_queue_remove(queue);
 
@@ -253,7 +263,7 @@ ngx_statshouse_aggregate_process(ngx_statshouse_aggregate_t *aggregate, ngx_msec
 
         ngx_statshouse_aggregate_free(aggregate, astat, astat->size);
 
-        if (rc == NGX_ERROR && reason == AGGREGATE_PROCESS_EVICT_ON_ERROR
+        if (rc == NGX_ERROR && policy == NGX_STATSHOUSE_AGGREGATE_PROCESS_EVICT_ON_ERROR
             && ngx_statshouse_aggregate_fits(aggregate, need))
         {
             /* enough space for the pending allocation,
@@ -265,6 +275,11 @@ ngx_statshouse_aggregate_process(ngx_statshouse_aggregate_t *aggregate, ngx_msec
 
     ngx_log_debug1(NGX_LOG_DEBUG_CORE, aggregate->log, 0,
         "statshouse aggregate, flush %d stats", count);
+    
+    if (removed > count) {
+        ngx_log_error(NGX_LOG_WARN, aggregate->log, 0,
+            "statshouse aggregate, drop %d stats", removed - count);
+    }
 
     if (count == 0) {
         return rc == NGX_ERROR ? NGX_ERROR : NGX_DECLINED;
@@ -287,23 +302,24 @@ ngx_statshouse_aggregate_timer_handler(ngx_event_t *ev)
 {
     ngx_statshouse_aggregate_t  *aggregate;
     ngx_connection_t            *connection = ev->data;
-    ngx_msec_t                   now = ngx_current_msec;
-    ngx_int_t                    rc, reason;
+    ngx_msec_t                   now = ngx_current_msec, interval;
+    ngx_int_t                    rc, policy;
 
     aggregate = connection->data;
 
     /* the timer is non-cancelable and keeps firing during graceful
      * shutdown, flush the whole queue instead of waiting for expiry */
-    reason = (ngx_terminate || ngx_exiting)
-        ? AGGREGATE_PROCESS_FLUSH_ALL
-        : AGGREGATE_PROCESS_RETRY_ON_ERROR;
+    policy = (ngx_terminate || ngx_exiting)
+        ? NGX_STATSHOUSE_AGGREGATE_PROCESS_FLUSH_ALL
+        : NGX_STATSHOUSE_AGGREGATE_PROCESS_RETRY_ON_ERROR;
 
-    rc = ngx_statshouse_aggregate_process(aggregate, now, reason, 0);
+    rc = ngx_statshouse_aggregate_process(aggregate, now, policy, 0);
     if (rc == NGX_ERROR) {
         /* retry after a pause: an expired head would be posted
          * again immediately and block the event loop */
         if (!ngx_terminate && !ngx_exiting) {
-            ngx_add_timer(&aggregate->timer_event, aggregate->interval);
+            interval = aggregate->interval > 0 ? aggregate->interval : 1000;
+            ngx_add_timer(&aggregate->timer_event, interval);
         }
         return;
     }

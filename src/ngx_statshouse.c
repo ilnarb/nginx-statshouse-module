@@ -239,9 +239,12 @@ ngx_statshouse_flush(ngx_statshouse_server_t *server)
         }
 
         n = ngx_send(server->connection, server->buffer->pos, ngx_buf_size(server->buffer));
-        if (n == -1) {
+        if (n == NGX_ERROR) {
             ngx_statshouse_disconnect(server);
             continue;
+        }
+        if (n == NGX_AGAIN) {
+            return NGX_ERROR;
         }
 
         ngx_log_debug2(NGX_LOG_DEBUG_CORE, server->log, 0,
@@ -306,7 +309,7 @@ ngx_statshouse_send_to_buffer(ngx_statshouse_server_t *server, ngx_statshouse_st
                 ngx_statshouse_drop(server);
 
             } else {
-                /* short outage: keep the buffer and the stat,
+                /* short outage: keep the buffer,
                  * let the caller retry later */
                 return rc;
             }
@@ -715,7 +718,7 @@ ngx_statshouse_exit_handler(ngx_statshouse_server_t *server)
 
     if (server->aggregate) {
         now = ngx_current_msec;
-        ngx_statshouse_aggregate_process(server->aggregate, now, AGGREGATE_PROCESS_FLUSH_ALL, 0);
+        ngx_statshouse_aggregate_process(server->aggregate, now, NGX_STATSHOUSE_AGGREGATE_PROCESS_FLUSH_ALL, 0);
     }
 
     ngx_statshouse_flush(server);
